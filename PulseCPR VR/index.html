@@ -25,7 +25,7 @@
       top: 16px;
       left: 16px;
       z-index: 999;
-      width: 348px;
+      width: 356px;
       max-width: calc(100vw - 32px);
       background: rgba(15, 23, 42, 0.9);
       border: 1px solid rgba(148, 163, 184, 0.35);
@@ -82,6 +82,31 @@
       font-weight: 800;
       margin-top: 2px;
     }
+
+    .sub-checks {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .sub-pill {
+      background: rgba(30, 41, 59, 0.65);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 10px;
+      padding: 6px 8px;
+      font-size: 11px;
+      color: #cbd5e1;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+    .sub-pill b {
+      color: #f8fafc;
+      font-size: 11px;
+    }
+    .sub-pill.ok { border-color: rgba(74, 222, 128, 0.45); color: #86efac; }
+    .sub-pill.warn { border-color: rgba(250, 204, 21, 0.45); color: #fde047; }
 
     /* Shiriti i thellësisë relative */
     .depth-wrap {
@@ -208,6 +233,9 @@
       width: 100%;
       height: 100%;
       object-fit: cover;
+    }
+    #cam-box.mirrored #cam-video,
+    #cam-box.mirrored #cam-canvas {
       transform: scaleX(-1);
     }
 
@@ -225,7 +253,7 @@
     }
     .summary-card {
       width: 100%;
-      max-width: 420px;
+      max-width: 430px;
       background: #0f172a;
       border: 1px solid rgba(148, 163, 184, 0.35);
       border-radius: 20px;
@@ -288,6 +316,17 @@
       </div>
     </div>
 
+    <div class="sub-checks">
+      <div class="sub-pill" id="recoil-pill">
+        <span>Recoil</span>
+        <b id="recoil-val">—</b>
+      </div>
+      <div class="sub-pill" id="sym-pill">
+        <span>Simetria</span>
+        <b id="sym-val">—</b>
+      </div>
+    </div>
+
     <div class="depth-wrap">
       <div class="depth-head">
         <span>Thellësia relative (Δy)</span>
@@ -319,6 +358,7 @@
 
     <div class="controls">
       <button id="btn-cam" type="button">Ndiz kamerën</button>
+      <button class="secondary" id="btn-flip" type="button">Kamera: Përparme</button>
       <button class="secondary" id="btn-calib" type="button">Kalibro 2s</button>
       <button class="secondary" id="btn-metro" type="button">Metronom 110</button>
       <button class="secondary" id="btn-sim" type="button">Space</button>
@@ -327,7 +367,7 @@
     </div>
   </div>
 
-  <div id="cam-box">
+  <div id="cam-box" class="mirrored">
     <video id="cam-video" playsinline autoplay muted></video>
     <canvas id="cam-canvas"></canvas>
   </div>
@@ -335,12 +375,12 @@
   <div id="summary-modal">
     <div class="summary-card">
       <h2>Përmbledhja e Seancës CPR</h2>
-      <p id="summary-note">Vlerësim i bazuar në ritmin 100–120 BPM dhe kohën aktive të shtypjeve.</p>
+      <p id="summary-note">Vlerësim i bazuar në ritmin 100–120 BPM, lëshimin (recoil) dhe simetrinë e duarve.</p>
       <div class="summary-grid">
         <div class="summary-item"><span>Shtypje totale</span><strong id="sum-count">0</strong></div>
         <div class="summary-item"><span>BPM mesatar</span><strong id="sum-avg-bpm">0</strong></div>
         <div class="summary-item"><span>% brenda normës</span><strong id="sum-acc">0%</strong></div>
-        <div class="summary-item"><span>No-flow time</span><strong id="sum-noflow">0.0s</strong></div>
+        <div class="summary-item"><span>Recoil / Simetria</span><strong id="sum-extra">0% / 0%</strong></div>
       </div>
       <div class="controls">
         <button id="btn-exp-json" type="button">Shkarko JSON</button>
@@ -376,9 +416,13 @@
     const WINDOW_MS = 6000;
     const COOLDOWN_MS = 300;
     const MISSING_HAND_ALERT_MS = 2000;
+    const SYMMETRY_WARN_DELTA = 0.055; // diferencë maksimale vertikale mes 2 pëllëmbëve
 
     let pressDeltaY = 0.065;
     let mannequinHeight = 0.85;
+    let facingMode = 'user'; // 'user' (përparme) | 'environment' (pasme)
+    let activeStream = null;
+
     let timestamps = [];
     let compressionRecords = [];
     let sessionStart = null;
@@ -392,6 +436,7 @@
     let lastVideoTime = -1;
     let baselineY = null;
     let pressedDown = false;
+    let minDeltaDuringPress = 0; // sa lart u kthye pëllëmba gjatë ciklit
     let lastPressAt = 0;
     let lastHandSeenAt = null;
 
@@ -408,6 +453,10 @@
     const countEl = document.getElementById('count-val');
     const accEl = document.getElementById('acc-val');
     const noflowEl = document.getElementById('noflow-val');
+    const recoilPill = document.getElementById('recoil-pill');
+    const recoilValEl = document.getElementById('recoil-val');
+    const symPill = document.getElementById('sym-pill');
+    const symValEl = document.getElementById('sym-val');
     const depthValEl = document.getElementById('depth-val');
     const depthFillEl = document.getElementById('depth-fill');
     const deltaSlider = document.getElementById('delta-slider');
@@ -418,6 +467,8 @@
     const alertEl = document.getElementById('hand-alert');
     const badgeEl = document.getElementById('status-badge');
     const camStatusEl = document.getElementById('cam-status');
+    const camBoxEl = document.getElementById('cam-box');
+    const flipBtn = document.getElementById('btn-flip');
     const chestPad = document.getElementById('chest-pad');
     const rhythmRing = document.getElementById('rhythm-ring');
     const mannequinEl = document.getElementById('mannequin');
@@ -446,7 +497,7 @@
     }
 
     function checkLightingHint() {
-      if (!cameraActive || videoEl.readyState < 2) return;
+      if (!cameraActive || videoEl.readyState < 2) return false;
       const sampleCanvas = document.createElement('canvas');
       sampleCanvas.width = 32;
       sampleCanvas.height = 24;
@@ -457,8 +508,7 @@
       for (let i = 0; i < data.length; i += 4) {
         total += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
       }
-      const avgLuma = total / (data.length / 4);
-      return avgLuma < 45;
+      return total / (data.length / 4) < 45;
     }
 
     function ensureAudio() {
@@ -528,6 +578,20 @@
       return Math.round((valid / compressionRecords.length) * 100);
     }
 
+    function computeRecoilPct() {
+      const rated = compressionRecords.filter((r) => typeof r.recoilOk === 'boolean');
+      if (rated.length === 0) return 0;
+      const okCount = rated.filter((r) => r.recoilOk).length;
+      return Math.round((okCount / rated.length) * 100);
+    }
+
+    function computeSymmetryPct() {
+      const rated = compressionRecords.filter((r) => typeof r.symOk === 'boolean');
+      if (rated.length === 0) return 0;
+      const okCount = rated.filter((r) => r.symOk).length;
+      return Math.round((okCount / rated.length) * 100);
+    }
+
     function computeAvgBpm() {
       const rated = compressionRecords.filter((r) => r.bpm > 0);
       if (rated.length === 0) return 0;
@@ -535,7 +599,17 @@
       return Math.round(sum / rated.length);
     }
 
-    function registerCompression(sourceLabel) {
+    function updateRecoilUI(ok, labelText) {
+      recoilValEl.textContent = labelText;
+      recoilPill.className = 'sub-pill ' + (ok ? 'ok' : 'warn');
+    }
+
+    function updateSymmetryUI(ok, labelText) {
+      symValEl.textContent = labelText;
+      symPill.className = 'sub-pill ' + (ok ? 'ok' : 'warn');
+    }
+
+    function registerCompression(sourceLabel, meta = {}) {
       const now = performance.now();
       if (!sessionStart) {
         sessionStart = now;
@@ -560,12 +634,26 @@
       }
 
       const inRange = bpm >= TARGET_MIN && bpm <= TARGET_MAX;
-      compressionRecords.push({ t: now, bpm, inRange, source: sourceLabel });
+      compressionRecords.push({
+        t: now,
+        bpm,
+        inRange,
+        recoilOk: meta.recoilOk,
+        symOk: meta.symOk,
+        source: sourceLabel
+      });
 
       countEl.textContent = String(compressionRecords.length);
       bpmEl.textContent = String(bpm);
       accEl.textContent = `${computeAccuracyPct()}%`;
       camStatusEl.textContent = `Kapje: ${sourceLabel}`;
+
+      if (typeof meta.recoilOk === 'boolean') {
+        updateRecoilUI(meta.recoilOk, meta.recoilOk ? 'OK' : 'Jo plotë');
+      }
+      if (typeof meta.symOk === 'boolean') {
+        updateSymmetryUI(meta.symOk, meta.symOk ? 'OK' : 'E pabarabartë');
+      }
 
       if (bpm === 0) {
         setBadge('Vazhdo shtypjet', '');
@@ -584,6 +672,9 @@
           lastAlertAt = now;
           playTone(620, 0.12, 0.06, 'sawtooth');
         }
+      } else if (meta.recoilOk === false) {
+        setBadge('Lësho gjoksin', 'warn');
+        animateCompression('#facc15');
       } else {
         setBadge('Ritmi OK (100–120)', 'ok');
         animateCompression('#4ade80');
@@ -654,6 +745,7 @@
       if (n === 0) {
         baselineY = null;
         pressedDown = false;
+        minDeltaDuringPress = 0;
         updateDepthBar(0);
         if (cameraActive && lastHandSeenAt !== null && now - lastHandSeenAt > MISSING_HAND_ALERT_MS) {
           const lowLight = checkLightingHint();
@@ -668,10 +760,25 @@
       }
 
       lastHandSeenAt = now;
+
+      let symOk = undefined;
+      let symDiff = 0;
+      if (n >= 2) {
+        const y0 = palmY(landmarks[0]);
+        const y1 = palmY(landmarks[1]);
+        symDiff = Math.abs(y0 - y1);
+        symOk = symDiff <= SYMMETRY_WARN_DELTA;
+        updateSymmetryUI(symOk, symOk ? 'OK' : `Δ ${symDiff.toFixed(2)}`);
+      } else {
+        updateSymmetryUI(true, '1 dorë');
+      }
+
       if (isNearFrameEdge(landmarks)) {
         setHandAlert('Duart janë pranë skajit të kuadrit — zhvendosi pak më në qendër.', false);
       } else if (checkLightingHint()) {
         setHandAlert('Ndriçimi është i ulët — rrit pak dritën për detektim më të qëndrueshëm.', false);
+      } else if (n >= 2 && symOk === false) {
+        setHandAlert('Njëra dorë po mbetet mbrapa — mbaji pëllëmbët në të njëjtën lartësi.', false);
       } else {
         setHandAlert(null);
       }
@@ -698,11 +805,52 @@
       const source = n >= 2 ? '2 duar (mesatare)' : '1 dorë';
       if (!pressedDown && delta > pressDeltaY && now - lastPressAt > COOLDOWN_MS) {
         pressedDown = true;
+        minDeltaDuringPress = delta;
         lastPressAt = now;
-        registerCompression(source);
-      } else if (pressedDown && delta < pressDeltaY * 0.4) {
-        pressedDown = false;
+        registerCompression(source, { symOk });
+      } else if (pressedDown) {
+        if (delta < minDeltaDuringPress) {
+          minDeltaDuringPress = delta;
+        }
+        if (delta < pressDeltaY * 0.4) {
+          const recoilOk = minDeltaDuringPress <= pressDeltaY * 0.25;
+          const lastRec = compressionRecords[compressionRecords.length - 1];
+          if (lastRec) {
+            lastRec.recoilOk = recoilOk;
+          }
+          updateRecoilUI(recoilOk, recoilOk ? 'OK' : 'Jo plotë');
+          if (!recoilOk) {
+            setHandAlert('Lëshim i pjesshëm (recoil) — ngri duart më lart mes shtypjeve.', false);
+          }
+          pressedDown = false;
+          minDeltaDuringPress = 0;
+        }
       }
+    }
+
+    async function startCameraStream() {
+      if (activeStream) {
+        activeStream.getTracks().forEach((t) => t.stop());
+        activeStream = null;
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: facingMode }, width: 640, height: 480 },
+        audio: false
+      });
+      activeStream = stream;
+      videoEl.srcObject = stream;
+      await videoEl.play();
+      canvasEl.width = videoEl.videoWidth || 270;
+      canvasEl.height = videoEl.videoHeight || 195;
+
+      camBoxEl.classList.toggle('mirrored', facingMode === 'user');
+      flipBtn.textContent = facingMode === 'user' ? 'Kamera: Përparme' : 'Kamera: Pasme';
+      baselineY = null;
+      pressedDown = false;
+      lastVideoTime = -1;
+      cameraActive = true;
+      lastHandSeenAt = performance.now();
     }
 
     async function initCameraAndModel() {
@@ -738,16 +886,7 @@
           }
         }
 
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: 640, height: 480 },
-          audio: false
-        });
-        videoEl.srcObject = stream;
-        await videoEl.play();
-        canvasEl.width = videoEl.videoWidth || 270;
-        canvasEl.height = videoEl.videoHeight || 195;
-        cameraActive = true;
-        lastHandSeenAt = performance.now();
+        await startCameraStream();
         setHandAlert(null);
         camStatusEl.textContent = 'Kamera aktive — vendos duart para saj.';
 
@@ -767,6 +906,25 @@
         cameraActive = false;
         setHandAlert('Kamera nuk u aktivizua — kontrollo lejen e shfletuesit ose ndriçimin.', true);
         camStatusEl.textContent = `Gabim kamere: ${err.message || err}`;
+      }
+    }
+
+    async function flipCamera() {
+      facingMode = facingMode === 'user' ? 'environment' : 'user';
+      if (!cameraActive) {
+        flipBtn.textContent = facingMode === 'user' ? 'Kamera: Përparme' : 'Kamera: Pasme';
+        camBoxEl.classList.toggle('mirrored', facingMode === 'user');
+        return;
+      }
+      try {
+        camStatusEl.textContent = 'Duke ndërruar kamerën...';
+        await startCameraStream();
+        camStatusEl.textContent = facingMode === 'user' ? 'Kamera e përparme aktive.' : 'Kamera e pasme aktive.';
+      } catch (err) {
+        facingMode = facingMode === 'user' ? 'environment' : 'user';
+        flipBtn.textContent = facingMode === 'user' ? 'Kamera: Përparme' : 'Kamera: Pasme';
+        camBoxEl.classList.toggle('mirrored', facingMode === 'user');
+        setHandAlert('Ndërrimi i kamerës dështoi në këtë pajisje.', false);
       }
     }
 
@@ -790,7 +948,10 @@
         totalCompressions: compressionRecords.length,
         avgBpm: computeAvgBpm(),
         accuracyPct: computeAccuracyPct(),
+        recoilPct: computeRecoilPct(),
+        symmetryPct: computeSymmetryPct(),
         noFlowSec: Number((noFlowMs / 1000).toFixed(1)),
+        cameraFacing: facingMode,
         pressDeltaY,
         mannequinHeight,
         exportedAt: new Date().toISOString()
@@ -812,7 +973,7 @@
       document.getElementById('sum-count').textContent = String(data.totalCompressions);
       document.getElementById('sum-avg-bpm').textContent = String(data.avgBpm);
       document.getElementById('sum-acc').textContent = `${data.accuracyPct}%`;
-      document.getElementById('sum-noflow').textContent = `${data.noFlowSec}s`;
+      document.getElementById('sum-extra').textContent = `${data.recoilPct}% / ${data.symmetryPct}%`;
       document.getElementById('summary-modal').style.display = 'flex';
     }
 
@@ -826,6 +987,7 @@
     document.getElementById('btn-h-up').addEventListener('click', () => setMannequinHeight(mannequinHeight + 0.1));
 
     document.getElementById('btn-cam').addEventListener('click', initCameraAndModel);
+    flipBtn.addEventListener('click', flipCamera);
     document.getElementById('btn-calib').addEventListener('click', startCalibration2s);
     document.getElementById('btn-metro').addEventListener('click', toggleMetronome);
     document.getElementById('btn-sim').addEventListener('click', () => {
@@ -845,8 +1007,8 @@
     document.getElementById('btn-exp-csv').addEventListener('click', () => {
       const p = buildReportPayload();
       const csv = [
-        'project,duration_sec,total_compressions,avg_bpm,accuracy_pct,no_flow_sec,press_delta_y,mannequin_height_m,exported_at',
-        `${p.project},${p.durationSec},${p.totalCompressions},${p.avgBpm},${p.accuracyPct},${p.noFlowSec},${p.pressDeltaY},${p.mannequinHeight},${p.exportedAt}`
+        'project,duration_sec,total_compressions,avg_bpm,accuracy_pct,recoil_pct,symmetry_pct,no_flow_sec,camera_facing,press_delta_y,mannequin_height_m,exported_at',
+        `${p.project},${p.durationSec},${p.totalCompressions},${p.avgBpm},${p.accuracyPct},${p.recoilPct},${p.symmetryPct},${p.noFlowSec},${p.cameraFacing},${p.pressDeltaY},${p.mannequinHeight},${p.exportedAt}`
       ].join('\n');
       downloadFile('pulsecpr-report.csv', csv, 'text/csv;charset=utf-8;');
     });
@@ -859,10 +1021,15 @@
       noFlowMs = 0;
       baselineY = null;
       pressedDown = false;
+      minDeltaDuringPress = 0;
       bpmEl.textContent = '0';
       countEl.textContent = '0';
       accEl.textContent = '0%';
       noflowEl.textContent = '0.0s';
+      recoilValEl.textContent = '—';
+      symValEl.textContent = '—';
+      recoilPill.className = 'sub-pill';
+      symPill.className = 'sub-pill';
       updateDepthBar(0);
       setHandAlert(null);
       chestPad.setAttribute('color', '#ef4444');
